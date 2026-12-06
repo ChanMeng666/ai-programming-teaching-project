@@ -27,7 +27,7 @@ Both hit production and spend the `/api/chat` budget (30 per hour per IP), so ru
 
 Two independent layers.
 
-**Edge (WAF).** Rule `api-agent-flood-guard`: 20 POST per 10s per IP on `/api/chat`, block for 10s. The zone is on the Free plan, which allows one rate limiting rule, and that slot is shared with `archcanvas.chanmeng.org/api/agent`. The threshold cannot be tuned for chat alone. A blocked request returns `error code: 1015` as plain text with no CORS headers, so a browser reports it as a CORS failure.
+**Edge (WAF).** Rule `api-agent-flood-guard`: 20 POST per 10s per IP on `/api/chat`, block for 10s. The zone is on the Free plan, which allows one rate limiting rule, and that slot is shared with `archcanvas.chanmeng.org/api/agent` and, since 2026-12-06, the portfolio's `POST chanmeng.org/api/newsletter/{subscribe,unsubscribe}` (all clauses joined with `or`; the list is in `2d-portfolio/docs/infrastructure.md` §3). The threshold cannot be tuned for chat alone, and editing the rule must keep the other clauses. A blocked request returns `error code: 1015` as plain text with no CORS headers, so a browser reports it as a CORS failure.
 
 **In-Worker.** Per-IP counters in the edge cache, not KV (`src/cache.ts` explains why). Chat 30/hour, messages 5/hour, votes 30/hour.
 

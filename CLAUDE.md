@@ -42,7 +42,7 @@ Adding a course version also needs: a label in `docusaurus.config.js`, a `DOCS_S
 - There is no unversioned course content (`includeCurrentVersion: false`). `docs/` holds only showcase media.
 - English is the default locale. Chinese lives in `i18n/zh-Hans/`.
 - English has no `/en/` prefix. Google still knew `/en/...` URLs from an earlier config; `static/_redirects` 301s them, and also the `/zh-Hans/demos/*` and `/zh-Hans/pdfs/*` copies Docusaurus makes of `static/` (untranslated duplicates). New untranslated static folders need the same redirect.
-- The TechNest videos page plays its recording from `media.chanmeng.org`, the R2 bucket `chanmeng-media` owned by the portfolio repo (`2d-portfolio`). That domain must stay up for it.
+- The TechNest videos page plays its recording from `media.chanmeng.org`, the R2 bucket `chanmeng-media` owned by the portfolio repo (`2d-portfolio`). That domain must stay up for it. Since 2026-12-06 a WAF rule in the `chanmeng.org` zone (`media-host-technest-only`, documented in `2d-portfolio/docs/infrastructure.md` §3) blocks every path on that domain except `/technest/*`, and any URL with a query string: upload new recordings under `technest/`, and link them without `?…`, or change that rule first.
 - The chat assistant only knows what has been seeded. After editing course content: `cd worker && npx tsx scripts/seed-vectors.ts`.
 
 ## Search
