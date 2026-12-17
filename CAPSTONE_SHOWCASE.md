@@ -18,7 +18,7 @@ There is **no project data in the repo**. A card is assembled from three places:
 | Piece | Lives in | Notes |
 |---|---|---|
 | Project metadata | **Notion database** (worker secret `NOTION_CAPSTONE_DATABASE_ID`) | Only rows with `Status = Published` **and** `Cohort = TECHNEST 2026` are served |
-| Vote counts | KV namespace `CAPSTONE_VOTES` | `cap:count:<slug>`; one vote per (ip, ua, clientId) |
+| Vote counts | Durable Object `CAPSTONE_VOTE_STATE` | One serialized event owner; one vote per (ip, ua, clientId) |
 | Images | **This repo**, `static/img/capstone/` | Served by Cloudflare Pages, referenced as absolute `https://programming.chanmeng.org/...` URLs |
 
 Code: `worker/src/capstones.ts` (backend), `src/components/CapstoneShowcase/`
@@ -122,7 +122,7 @@ Response is `{ message: 'Capstone project created' | 'Capstone project updated',
 |---|---|---|
 | `adminToken` | ✅ | From `worker/.dev.vars`. Wrong value → 401. |
 | `title` | ✅ | Card heading. |
-| `slug` | ✅ | `^[A-Za-z0-9_-]+$`, ≤64. **The upsert key** and the vote key. Never change it after votes come in — the count lives at `cap:count:<slug>` and would reset. |
+| `slug` | ✅ | `^[A-Za-z0-9_-]+$`, ≤64. **The upsert key** and the vote key. Never change it after votes come in — the Durable Object count is keyed by it and would reset. |
 | `team` | | Student name(s). Shown as "Team: …". |
 | `track` | | Exactly one of `Campus Life`, `Personal Growth`, `Creative Tools` — anything else is a 400. Empty is allowed (no pill, hidden from every track filter). |
 | `pitch` | | 2–4 sentences. Clamped to ~3 lines on the card. |
@@ -164,8 +164,9 @@ card renders: image, track pill, avatar, buttons, vote count.
   voted, the card switches to a green-border ghost state.
 - The page polls `/api/capstones` every 60s, and stops polling after 10 minutes
   idle (a backgrounded tab used to exhaust the Worker's daily KV write quota).
-- A visitor's votes live in `localStorage` (`capstoneShowcase.voted`), the
-  authoritative count in KV. Votes are rate limited to 30/hour per IP.
+- A visitor's votes live in `localStorage` (`capstoneShowcase.voted`); the
+  authoritative count, voter dedup, and 30/hour per-IP rate limit live in one
+  event-scoped Durable Object transaction.
 - The published list and the vote-bearing response are cached in the **Cloudflare
   edge cache** (`capstones/notion-list`, 60s; `capstones/list-response`, 20s) —
   not in KV. A successful vote purges the response key.

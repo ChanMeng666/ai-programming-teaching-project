@@ -1,13 +1,10 @@
 import type { Env } from './types';
 import { notionFetch, type NotionRichText, richText, readRichText, readTitle } from './notion';
 import { jsonResponse, clientIp } from './http';
-import { cacheKey, cachePut, readCounter, writeCounter } from './cache';
+import { cacheKey, cachePut } from './cache';
 
 const LIST_CACHE_TTL = 60; // 1 minute — newly published rows surface within ~60s
 const RESPONSE_CACHE_TTL = 20; // full /api/capstones payload, incl. vote counts
-const VOTE_TTL = 60 * 60 * 24 * 90; // 90 days — covers full Demo Day window + buffer
-const RATE_LIMIT_MAX = 30;
-const RATE_LIMIT_WINDOW = 3600;
 const COHORT = 'TECHNEST 2026';
 
 const TRACKS = ['Campus Life', 'Personal Growth', 'Creative Tools'] as const;
@@ -127,6 +124,32 @@ async function voterHash(
   return sha256Hex(`${ip}|${ua}|${clientId}`);
 }
 
+function voteState(env: Env): DurableObjectStub {
+  const id = env.CAPSTONE_VOTE_STATE.idFromName(COHORT);
+  return env.CAPSTONE_VOTE_STATE.get(id);
+}
+
+async function getVoteCounts(
+  env: Env,
+  slugs: string[]
+): Promise<Record<string, number>> {
+  const response = await voteState(env).fetch(
+    'https://capstone-vote-state.internal/counts',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slugs }),
+    }
+  );
+  if (!response.ok) {
+    throw new Error(`Vote state count read failed: ${response.status}`);
+  }
+  const body = (await response.json()) as {
+    counts?: Record<string, number>;
+  };
+  return body.counts || {};
+}
+
 /**
  * Published projects for the current cohort, served from the edge cache when
  * possible and refetched from Notion on a miss. Shared by the list endpoint and
@@ -222,17 +245,16 @@ export async function handleListCapstones(
       return jsonResponse({ error: 'Failed to fetch capstones' }, 502);
     }
 
-    // Vote counts are read live here; the response cache above is what keeps
-    // this from running on every poll.
-    const withVotes = await Promise.all(
-      projects.map(async (p) => ({
-        ...p,
-        votes: parseInt(
-          (await env.CAPSTONE_VOTES.get(`cap:count:${p.slug}`)) || '0',
-          10
-        ),
-      }))
+    // Vote counts are read from their serialized owner. The response cache
+    // above keeps routine polls from invoking the Durable Object.
+    const counts = await getVoteCounts(
+      env,
+      projects.map((project) => project.slug)
     );
+    const withVotes = projects.map((project) => ({
+      ...project,
+      votes: counts[project.slug] ?? 0,
+    }));
 
     const response = jsonResponse(
       { projects: withVotes, updatedAt: new Date().toISOString() },
@@ -294,43 +316,36 @@ export async function handleVote(
     const ip = clientIp(request);
     const ua = request.headers.get('User-Agent') || 'unknown';
 
-    // IP rate limit. Kept in the edge cache, not KV: spending a KV write per
-    // vote attempt is precisely what an abuser would target, and the daily
-    // write quota is the scarcest resource this Worker has.
-    const rateKey = cacheKey(request, `capstones/rate/${await sha256Hex(ip)}`);
-    const rateCount = await readCounter(rateKey);
-    if (rateCount >= RATE_LIMIT_MAX) {
+    const hash = await voterHash(ip, ua, clientId);
+    const stateResponse = await voteState(env).fetch(
+      'https://capstone-vote-state.internal/vote',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slug,
+          voterHash: hash,
+          ipHash: await sha256Hex(ip),
+          action,
+        }),
+      }
+    );
+    if (stateResponse.status === 429) {
       return jsonResponse(
         { error: 'Too many votes from your IP, please try again later.' },
         429
       );
     }
-
-    const hash = await voterHash(ip, ua, clientId);
-    const votedKey = `cap:voted:${hash}:${slug}`;
-    const countKey = `cap:count:${slug}`;
-
-    const alreadyVoted = !!(await env.CAPSTONE_VOTES.get(votedKey));
-    let count = parseInt((await env.CAPSTONE_VOTES.get(countKey)) || '0', 10);
-
-    let changed = false;
-    if (action === 'add' && !alreadyVoted) {
-      count += 1;
-      await env.CAPSTONE_VOTES.put(countKey, String(count));
-      await env.CAPSTONE_VOTES.put(votedKey, '1', { expirationTtl: VOTE_TTL });
-      changed = true;
-    } else if (action === 'remove' && alreadyVoted) {
-      count = Math.max(0, count - 1);
-      await env.CAPSTONE_VOTES.put(countKey, String(count));
-      await env.CAPSTONE_VOTES.delete(votedKey);
-      changed = true;
+    if (!stateResponse.ok) {
+      throw new Error(`Vote state update failed: ${stateResponse.status}`);
     }
+    const result = (await stateResponse.json()) as {
+      votes: number;
+      voted: boolean;
+      changed: boolean;
+    };
 
-    if (changed) {
-      // Only real state changes count against the rate limit — there is nothing
-      // to throttle when a replayed request changes nothing.
-      await writeCounter(rateKey, rateCount + 1, RATE_LIMIT_WINDOW);
-
+    if (result.changed) {
       // Drop the cached list response so the new tally surfaces immediately in
       // this colo instead of after RESPONSE_CACHE_TTL.
       const bust = caches.default.delete(cacheKeys(request).response);
@@ -340,8 +355,8 @@ export async function handleVote(
 
     return jsonResponse({
       slug,
-      votes: count,
-      voted: action === 'add' ? true : false,
+      votes: result.votes,
+      voted: result.voted,
     });
   } catch (error) {
     console.error('Vote error:', error);

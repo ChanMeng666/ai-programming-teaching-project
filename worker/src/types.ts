@@ -8,6 +8,7 @@ export interface Env {
   NOTION_CAPSTONE_DATABASE_ID?: string;
   MESSAGE_BOARD: KVNamespace;
   CAPSTONE_VOTES: KVNamespace;
+  CAPSTONE_VOTE_STATE: DurableObjectNamespace;
   SETUP_SECRET?: string;
   SEED_TOKEN?: string;
   CAPSTONE_ADMIN_TOKEN?: string;

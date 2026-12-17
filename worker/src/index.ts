@@ -7,6 +7,8 @@ import { cacheKey, readCounter, writeCounter } from './cache';
 import { jsonResponse, clientIp } from './http';
 import docsVersions from '../../versions.json';
 
+export { CapstoneVoteState } from './capstone-vote-state';
+
 interface SeedRequest {
   documents: Array<{
     id: string;
