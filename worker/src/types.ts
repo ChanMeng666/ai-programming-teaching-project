@@ -1,5 +1,6 @@
 export interface Env {
   AI: Ai;
+  RATE_LIMITER: DurableObjectNamespace;
   CHAT_SESSIONS: KVNamespace;
   VECTORIZE?: VectorizeIndex;
   CORS_ORIGIN: string;

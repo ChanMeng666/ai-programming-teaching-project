@@ -29,18 +29,19 @@ Two independent layers.
 
 **Edge (WAF).** Rule `api-agent-flood-guard`: 20 POST per 10s per IP on `/api/chat`, block for 10s. The zone is on the Free plan, which allows one rate limiting rule, and that slot is shared with `archcanvas.chanmeng.org/api/agent` and, since 2026-12-06, the portfolio's `POST chanmeng.org/api/newsletter/{subscribe,unsubscribe}` (all clauses joined with `or`; the list is in `2d-portfolio/docs/infrastructure.md` §3). The threshold cannot be tuned for chat alone, and editing the rule must keep the other clauses. A blocked request returns `error code: 1015` as plain text with no CORS headers, so a browser reports it as a CORS failure.
 
-**In-Worker.** Per-IP counters in the edge cache, not KV (`src/cache.ts` explains why). Chat 30/hour, messages 5/hour, votes 30/hour.
+**In-Worker.** Per-IP reservations are serialized by the `RateLimiter` Durable Object. Chat is 30/hour, messages 5/hour, and votes 30/hour.
 
 - `/api/chat` charges the counter **before** calling the model. A request that times out has still spent Workers AI. Keep that order.
-- Messages and votes charge only after a successful write.
+- Messages reserve capacity before calling Notion, so failed expensive attempts still count.
+- Votes reserve capacity immediately before an intended KV state change. Replayed requests that would change nothing do not count.
 
 CORS is a browser control, not abuse protection. `curl` ignores it; the rate limits are what stop abuse.
 
 ## Data
 
 - Notion is the datastore for messages and capstone projects. A message is created as `待审核` and appears only after someone sets it to `已通过` in Notion.
-- Vote counts and voter dedup live only in KV (`CAPSTONE_VOTES`).
-- KV free tier allows 1,000 writes a day. Caches and rate counters use the Cache API for that reason. Do not move them back to KV.
+- Vote counts and voter dedup live only in KV (`CAPSTONE_VOTES`); vote rate limits live in the Durable Object.
+- KV free tier allows 1,000 writes a day. Response caches use the Cache API, and rate reservations use the Durable Object. Do not move either into KV.
 - Six secrets are set with `wrangler secret put` and survive deploys: `NOTION_TOKEN`, `NOTION_DATABASE_ID`, `NOTION_CAPSTONE_DATABASE_ID`, `CAPSTONE_ADMIN_TOKEN`, `SEED_TOKEN`, `SETUP_SECRET`. Seed routes take the token in the `X-Seed-Token` header; setup and admin routes take it in the JSON body.
 
 ## Retrieval

@@ -67,27 +67,3 @@ export function cacheJson(
   });
   return cachePut(key, body, ctx);
 }
-
-/**
- * A counter that lives in the edge cache instead of KV — used for abuse
- * throttling, where spending a KV write per attempt is exactly what an attacker
- * would target. Counting is per-colo rather than global, which is the standard
- * trade-off for edge rate limiting: an abuser's traffic from one source lands
- * in one colo anyway, and the cap still holds there.
- */
-export async function readCounter(key: Request): Promise<number> {
-  const n = await cacheGetJson<number>(key);
-  return typeof n === 'number' && Number.isFinite(n) ? n : 0;
-}
-
-/**
- * Deliberately awaited rather than deferred via waitUntil: a counter that is
- * still in flight when the next request reads it does not throttle anything.
- */
-export function writeCounter(
-  key: Request,
-  value: number,
-  ttlSeconds: number
-): Promise<void> {
-  return cacheJson(key, value, ttlSeconds, null);
-}

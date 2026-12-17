@@ -5,9 +5,8 @@ import {
   cacheKey,
   cacheGetJson,
   cacheJson,
-  readCounter,
-  writeCounter,
 } from './cache';
+import { reserveRateLimit } from './rate-limit';
 
 const CACHE_TTL = 300; // 5 minutes
 const RATE_LIMIT_MAX = 5;
@@ -232,11 +231,13 @@ export async function handlePostMessage(
 
     // Rate limiting by IP
     const ip = clientIp(request);
-    // Throttling counter lives in the edge cache, not KV — see src/cache.ts.
-    const rateKey = cacheKey(request, `messages/rate/${encodeURIComponent(ip)}`);
-    const currentCount = await readCounter(rateKey);
-
-    if (currentCount >= RATE_LIMIT_MAX) {
+    const allowed = await reserveRateLimit(
+      env.RATE_LIMITER,
+      `messages:${ip}`,
+      RATE_LIMIT_MAX,
+      RATE_LIMIT_WINDOW
+    );
+    if (!allowed) {
       return jsonResponse(
         { error: '提交过于频繁，请稍后再试（每小时最多5条）' },
         429
@@ -277,8 +278,6 @@ export async function handlePostMessage(
       console.error('Notion create error:', err);
       return jsonResponse({ error: 'Failed to submit message' }, 502);
     }
-
-    await writeCounter(rateKey, currentCount + 1, RATE_LIMIT_WINDOW);
 
     return jsonResponse({
       message: '留言已提交，等待审核后将会显示',

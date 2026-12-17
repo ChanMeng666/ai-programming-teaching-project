@@ -1,7 +1,8 @@
 import type { Env } from './types';
 import { notionFetch, type NotionRichText, richText, readRichText, readTitle } from './notion';
 import { jsonResponse, clientIp } from './http';
-import { cacheKey, cachePut, readCounter, writeCounter } from './cache';
+import { cacheKey, cachePut } from './cache';
+import { reserveRateLimit } from './rate-limit';
 
 const LIST_CACHE_TTL = 60; // 1 minute — newly published rows surface within ~60s
 const RESPONSE_CACHE_TTL = 20; // full /api/capstones payload, incl. vote counts
@@ -294,18 +295,6 @@ export async function handleVote(
     const ip = clientIp(request);
     const ua = request.headers.get('User-Agent') || 'unknown';
 
-    // IP rate limit. Kept in the edge cache, not KV: spending a KV write per
-    // vote attempt is precisely what an abuser would target, and the daily
-    // write quota is the scarcest resource this Worker has.
-    const rateKey = cacheKey(request, `capstones/rate/${await sha256Hex(ip)}`);
-    const rateCount = await readCounter(rateKey);
-    if (rateCount >= RATE_LIMIT_MAX) {
-      return jsonResponse(
-        { error: 'Too many votes from your IP, please try again later.' },
-        429
-      );
-    }
-
     const hash = await voterHash(ip, ua, clientId);
     const votedKey = `cap:voted:${hash}:${slug}`;
     const countKey = `cap:count:${slug}`;
@@ -313,23 +302,33 @@ export async function handleVote(
     const alreadyVoted = !!(await env.CAPSTONE_VOTES.get(votedKey));
     let count = parseInt((await env.CAPSTONE_VOTES.get(countKey)) || '0', 10);
 
-    let changed = false;
-    if (action === 'add' && !alreadyVoted) {
-      count += 1;
-      await env.CAPSTONE_VOTES.put(countKey, String(count));
-      await env.CAPSTONE_VOTES.put(votedKey, '1', { expirationTtl: VOTE_TTL });
-      changed = true;
-    } else if (action === 'remove' && alreadyVoted) {
-      count = Math.max(0, count - 1);
-      await env.CAPSTONE_VOTES.put(countKey, String(count));
-      await env.CAPSTONE_VOTES.delete(votedKey);
-      changed = true;
-    }
+    const changed =
+      (action === 'add' && !alreadyVoted) ||
+      (action === 'remove' && alreadyVoted);
 
     if (changed) {
-      // Only real state changes count against the rate limit — there is nothing
-      // to throttle when a replayed request changes nothing.
-      await writeCounter(rateKey, rateCount + 1, RATE_LIMIT_WINDOW);
+      const allowed = await reserveRateLimit(
+        env.RATE_LIMITER,
+        `capstones:${ip}`,
+        RATE_LIMIT_MAX,
+        RATE_LIMIT_WINDOW
+      );
+      if (!allowed) {
+        return jsonResponse(
+          { error: 'Too many votes from your IP, please try again later.' },
+          429
+        );
+      }
+
+      if (action === 'add') {
+        count += 1;
+        await env.CAPSTONE_VOTES.put(countKey, String(count));
+        await env.CAPSTONE_VOTES.put(votedKey, '1', { expirationTtl: VOTE_TTL });
+      } else {
+        count = Math.max(0, count - 1);
+        await env.CAPSTONE_VOTES.put(countKey, String(count));
+        await env.CAPSTONE_VOTES.delete(votedKey);
+      }
 
       // Drop the cached list response so the new tally surfaces immediately in
       // this colo instead of after RESPONSE_CACHE_TTL.

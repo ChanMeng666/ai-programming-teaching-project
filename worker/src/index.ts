@@ -3,9 +3,11 @@ import { processChat } from './chat';
 import { generateEmbedding } from './rag';
 import { handleGetMessages, handlePostMessage, handleSetupDatabase } from './messages';
 import { handleListCapstones, handleVote, handleSetupCapstoneDB, handleCreateCapstone } from './capstones';
-import { cacheKey, readCounter, writeCounter } from './cache';
+import { reserveRateLimit } from './rate-limit';
 import { jsonResponse, clientIp } from './http';
 import docsVersions from '../../versions.json';
+
+export { RateLimiter } from './rate-limit';
 
 interface SeedRequest {
   documents: Array<{
@@ -28,6 +30,7 @@ const ALLOWED_NAMESPACES = new Set(['blog', ...docsVersions]);
 
 const CHAT_RATE_LIMIT_MAX = 30;
 const CHAT_RATE_LIMIT_WINDOW = 3600;
+const MAX_CHAT_MESSAGE_LENGTH = 4000;
 
 // Every Pages production build also publishes an immutable <hash>.<project>.pages.dev
 // URL, so preview origins can only be matched by suffix, never by an exact list.
@@ -113,8 +116,15 @@ async function handleChat(
   try {
     const body = (await request.json()) as ChatRequest;
 
-    if (!body.message || typeof body.message !== 'string') {
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    if (!message) {
       return jsonResponse({ error: 'Message is required' }, 400);
+    }
+    if (message.length > MAX_CHAT_MESSAGE_LENGTH) {
+      return jsonResponse(
+        { error: `Message must not exceed ${MAX_CHAT_MESSAGE_LENGTH} characters.` },
+        400
+      );
     }
 
     // Validate the optional contextNamespace from the client against an allow-list
@@ -124,11 +134,13 @@ async function handleChat(
         : undefined;
 
     const ip = clientIp(request);
-    // Throttling counter lives in the edge cache, not KV — see src/cache.ts.
-    const rateKey = cacheKey(request, `chat/rate/${encodeURIComponent(ip)}`);
-    const currentCount = await readCounter(rateKey);
-
-    if (currentCount >= CHAT_RATE_LIMIT_MAX) {
+    const allowed = await reserveRateLimit(
+      env.RATE_LIMITER,
+      `chat:${ip}`,
+      CHAT_RATE_LIMIT_MAX,
+      CHAT_RATE_LIMIT_WINDOW
+    );
+    if (!allowed) {
       return jsonResponse(
         { error: `Too many requests. Limit is ${CHAT_RATE_LIMIT_MAX} messages per hour.` },
         429
@@ -137,11 +149,9 @@ async function handleChat(
 
     // Charge the quota before invoking the model: a request that times out or
     // throws still consumed Workers AI, so it must still count against the cap.
-    await writeCounter(rateKey, currentCount + 1, CHAT_RATE_LIMIT_WINDOW);
-
     const { response, sessionId } = await processChat(
       env,
-      body.message.trim(),
+      message,
       body.sessionId,
       contextNamespace
     );
