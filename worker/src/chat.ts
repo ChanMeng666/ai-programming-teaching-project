@@ -1,5 +1,6 @@
 import type { Env, ChatMessage, Session } from './types';
 import { buildSystemPrompt } from './rag';
+import { createChatDecoder } from '../../src/components/ChatWidget/chatStream.js';
 
 const MAX_HISTORY_MESSAGES = 10;
 const SESSION_TTL = 60 * 60 * 24; // 24 hours in seconds
@@ -86,32 +87,14 @@ export async function processChat(
 
   // Create a transform stream to capture the response
   let fullResponse = '';
+  const decode = createChatDecoder();
   const { readable, writable } = new TransformStream({
     transform(chunk, controller) {
-      // Parse the SSE data
-      const text = new TextDecoder().decode(chunk);
-      const lines = text.split('\n');
-
-      for (const line of lines) {
-        if (line.startsWith('data: ')) {
-          const data = line.slice(6);
-          if (data === '[DONE]') {
-            continue;
-          }
-          try {
-            const parsed = JSON.parse(data);
-            if (parsed.response) {
-              fullResponse += parsed.response;
-            }
-          } catch {
-            // Ignore parse errors for incomplete chunks
-          }
-        }
-      }
-
+      fullResponse += decode(chunk);
       controller.enqueue(chunk);
     },
     async flush() {
+      fullResponse += decode();
       // Save the complete response to session
       if (fullResponse) {
         session.messages.push({

@@ -59,7 +59,7 @@ export async function runtime(t, options = {}) {
       const body = await request.json();
       if (url.hostname === 'ai.invalid') {
         calls.ai.push(body);
-        return new Response('data: {"response":"mock reply"}\n\ndata: [DONE]\n\n');
+        return new Response(options.chatStream ?? 'data: {"response":"mock reply"}\n\ndata: [DONE]\n\n');
       }
       if (url.hostname === 'api.notion.com') {
         switch (url.pathname) {

@@ -43,6 +43,16 @@ test('chat retains streaming, sessions and CORS; validation precedes AI reservat
   await other.text();
 });
 
+test('chat forwards the original bytes and stores the full reply including the final line', async t => {
+  const chatStream = 'data: {"response":"课程"}\n\ndata: {"response":0}\n\ndata: {"response":"!"}';
+  const { send, mf } = await runtime(t, { chatStream });
+  const response = await send('chat', { message: 'hello' });
+  assert.equal(await response.text(), chatStream);
+  const sessions = await mf.getKVNamespace('CHAT_SESSIONS');
+  const session = await sessions.get(response.headers.get('X-Session-Id'), 'json');
+  assert.deepEqual(session.messages.map(m => m.content), ['hello', '课程0!']);
+});
+
 test('message writes reserve before Notion, stay moderated and have an independent read budget', async t => {
   const { send, calls } = await runtime(t);
   assert.equal((await send('messages', { ...message, nickname: '' })).status, 400);

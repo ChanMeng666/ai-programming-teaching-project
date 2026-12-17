@@ -4,6 +4,7 @@ import { API_BASE } from '@site/src/config/api';
 import versions from '@site/versions.json';
 import ChatBox from './ChatBox';
 import ChatToggle from './ChatToggle';
+import { createChatDecoder } from './chatStream';
 import styles from './styles.module.css';
 
 const STORAGE_KEY = 'ai-chat-messages';
@@ -127,38 +128,22 @@ export default function ChatWidget() {
 
       // Handle streaming response
       const reader = response.body.getReader();
-      const decoder = new TextDecoder();
+      const decode = createChatDecoder();
       let fullContent = '';
 
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
-
-        const chunk = decoder.decode(value, { stream: true });
-        const lines = chunk.split('\n');
-
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            const data = line.slice(6);
-            if (data === '[DONE]') continue;
-
-            try {
-              const parsed = JSON.parse(data);
-              if (parsed.response) {
-                fullContent += parsed.response;
-                setMessages((prev) =>
-                  prev.map((msg) =>
-                    msg.id === assistantMessageId
-                      ? { ...msg, content: fullContent }
-                      : msg
-                  )
-                );
-              }
-            } catch {
-              // Ignore parse errors for incomplete chunks
-            }
-          }
+        const delta = decode(value);
+        if (delta) {
+          fullContent += delta;
+          const content = fullContent;
+          setMessages((prev) =>
+            prev.map((msg) =>
+              msg.id === assistantMessageId ? { ...msg, content } : msg
+            )
+          );
         }
+        if (done) break;
       }
 
       // Mark streaming as complete

@@ -9,6 +9,24 @@ const { cursorSigner } = await tsImport('../src/message-cursor.ts', import.meta.
 // The site has a CommonJS package boundary while the Worker uses ESM.
 const { orderProjects } = (await tsImport('../../src/components/CapstoneShowcase/projectOrder.js', import.meta.url)).default;
 const { readVotedSet, writeVotedSet } = (await tsImport('../../src/components/CapstoneShowcase/voteStorage.js', import.meta.url)).default;
+const { createChatDecoder } = (await tsImport('../../src/components/ChatWidget/chatStream.js', import.meta.url)).default;
+
+test('the widget and session decoder preserve split SSE lines, UTF-8 and numeric zero', () => {
+  const bytes = new TextEncoder().encode([
+    ': keepalive', 'data: {"response":"中🌏"}', '', 'data: {"response":0}',
+    'data: bad', 'data: {"response":"\\n next"}', 'data: [DONE]', '',
+  ].join('\r\n'));
+  const expected = '中🌏0\n next';
+  for (let split = 0; split <= bytes.length; split++) {
+    const read = createChatDecoder();
+    assert.equal(read(bytes.slice(0, split)) + read(bytes.slice(split)) + read(), expected);
+  }
+  const read = createChatDecoder();
+  assert.equal(Array.from(bytes, byte => read(Uint8Array.of(byte))).join('') + read(), expected);
+  const tail = createChatDecoder();
+  assert.equal(tail(new TextEncoder().encode('data: {"response":"last"}')), '');
+  assert.equal(tail(), 'last');
+});
 
 test('each operation releases one reservation exactly an hour later', () => {
   assert.deepEqual(LIMITS, { chat: 30, submit: 5, list: 60, projects: 60 });

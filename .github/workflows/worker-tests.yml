@@ -6,6 +6,7 @@ on:
       - 'worker/**'
       - 'versions.json'
       - 'src/components/CapstoneShowcase/**'
+      - 'src/components/ChatWidget/**'
       - 'src/data/awards.json'
       - 'src/pages/capstone-showcase.js'
       - 'src/pages/message-board.js'
