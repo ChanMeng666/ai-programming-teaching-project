@@ -26,6 +26,8 @@ test('chat retains streaming, sessions and CORS; validation precedes AI reservat
   assert.equal(first.headers.get('Access-Control-Expose-Headers'), 'X-Session-Id');
   assert.equal(first.headers.get('Content-Type'), 'text/event-stream');
   assert.match(await first.text(), /mock reply/);
+  assert.equal(calls.ai[0].model, '@cf/meta/llama-3.3-70b-instruct-fp8-fast');
+  assert.equal(calls.ai[0].stream, true);
   const sessions = await mf.getKVNamespace('CHAT_SESSIONS');
   const session = await sessions.get(sessionId, 'json');
   assert.deepEqual(session.messages.map(m => m.content), ['hello', 'mock reply']);

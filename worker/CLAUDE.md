@@ -56,7 +56,7 @@ CORS is a browser control, not abuse protection. `curl` ignores it; the rate lim
 
 ## When it breaks
 
-- `/api/chat` returns 500 with a 5xxx `AiError`: suspect a model deprecation first. Cloudflare retired the non-fp8 llama build on 2026-05-30 and chat was down until the model ID in `src/chat.ts` changed.
+- For chat errors, check model availability first. Cloudflare [retired the Llama 3.1 8B FP8 model on 2026-11-20](https://developers.cloudflare.com/changelog/post/2026-11-05-planned-model-deprecations/) with error 5028. Llama 3.3 70B FP8 Fast retains the SSE `response` field used by both the widget and session storage. Check live output and quota consumption when switching models. Local tests mock the provider.
 - `error code: 1042`: something is calling the retired `workers.dev` URL.
 - `npx wrangler tail` shows live logs. A request blocked by the WAF never appears there.
 - Chat loses its history between turns: check that `Access-Control-Expose-Headers: X-Session-Id` is still sent. The smoke test cannot catch this, because Node does not filter CORS headers.

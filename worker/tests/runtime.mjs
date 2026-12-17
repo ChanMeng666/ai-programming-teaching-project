@@ -17,9 +17,9 @@ const { outputFiles } = await build({
           const ip = req.headers.get('x-test-ip');
           if (ip) request.headers.set('CF-Connecting-IP', ip);
           else request.headers.delete('CF-Connecting-IP');
-          const AI = { run: async (_, body) => {
+          const AI = { run: async (model, body) => {
             const res = await fetch('https://ai.invalid/', {
-              method: 'POST', body: JSON.stringify(body)
+              method: 'POST', body: JSON.stringify({ model, ...body })
             });
             if (!res.ok) throw new Error('Mock AI unavailable');
             return res.body;
