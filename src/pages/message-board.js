@@ -205,6 +205,7 @@ export default function MessageBoardPage() {
     if (cursor) params.set('cursor', cursor);
     try {
       const res = await fetch(`${API_BASE}/api/messages?${params}`);
+      if (cursor && res.status === 400) return { expired: true };
       if (!res.ok) throw new Error('Failed to fetch');
       return await res.json();
     } catch {
@@ -232,11 +233,26 @@ export default function MessageBoardPage() {
   const handleLoadMore = async () => {
     if (!nextCursor || loadingMore) return;
     setLoadingMore(true);
-    const data = await fetchMessages(nextCursor);
+    const page = await fetchMessages(nextCursor);
+    // Old tabs may hold pre-migration, expired or rotated pagination tokens.
+    const data = page?.expired ? await fetchMessages() : page;
     if (data) {
-      setMessages((prev) => [...prev, ...(data.messages || [])]);
+      if (page.expired) {
+        setMessages(data.messages || []);
+        showToast(true, translate({
+          id: 'messageBoard.refreshed',
+          message: 'The page link expired. We refreshed the latest messages.',
+        }));
+      } else {
+        setMessages((prev) => [...prev, ...(data.messages || [])]);
+      }
       setHasMore(data.hasMore || false);
       setNextCursor(data.nextCursor || null);
+    } else {
+      showToast(false, translate({
+        id: 'messageBoard.networkError',
+        message: 'Network error, please try again later',
+      }));
     }
     setLoadingMore(false);
   };

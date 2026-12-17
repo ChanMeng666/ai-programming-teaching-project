@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { translate } from '@docusaurus/Translate';
 import { API_BASE } from '@site/src/config/api';
-import { getOrCreateClientId, readVotedSet, writeVotedSet } from './voteStorage';
+import { readVotedSet, writeVotedSet } from './voteStorage';
 
 const POLL_INTERVAL_MS = 60_000;
 // A tab left open on this page used to poll forever, including while hidden.
@@ -22,7 +22,6 @@ export default function useCapstoneProjects() {
   const [busySlugs, setBusySlugs] = useState(() => new Set());
   const [toast, setToast] = useState(null);
   const [updatedAt, setUpdatedAt] = useState(null);
-  const clientIdRef = useRef('');
   const abortRef = useRef(null);
   const lastActivityRef = useRef(Date.now());
   // Set by the polling effect so an interaction can restart a poll that the
@@ -34,11 +33,6 @@ export default function useCapstoneProjects() {
   const markActive = useCallback(() => {
     lastActivityRef.current = Date.now();
     if (resumePollRef.current) resumePollRef.current();
-  }, []);
-
-  // Bootstrap clientId once on mount
-  useEffect(() => {
-    clientIdRef.current = getOrCreateClientId();
   }, []);
 
   // The endpoint now sends Cache-Control: max-age=20, which is what we want for
@@ -60,7 +54,7 @@ export default function useCapstoneProjects() {
 
   // Initial load + polling. Deliberately conservative: we only poll while the
   // tab is actually visible, and give up entirely once the page has been idle,
-  // because every poll costs the Worker KV operations against a daily quota.
+  // to avoid unnecessary Worker calls.
   useEffect(() => {
     let cancelled = false;
     let interval = null;
@@ -141,19 +135,24 @@ export default function useCapstoneProjects() {
   };
 
   const handleToggleVote = async (slug, wantVoted) => {
-    if (!clientIdRef.current) return;
     markActive();
     setBusy(slug, true);
 
-    // Optimistic update
-    const prevVoted = new Set(voted);
-    setVoted((prev) => {
+    // Roll back only this card if another project was liked in parallel.
+    const previous = voted.has(slug);
+    const previousCount = projects.find((project) => project.slug === slug)?.votes ?? 0;
+    const setHeart = (active) => setVoted((prev) => {
       const next = new Set(prev);
-      if (wantVoted) next.add(slug);
+      if (active) next.add(slug);
       else next.delete(slug);
       writeVotedSet(next);
       return next;
     });
+    const setCount = (count) => setProjects((prev) =>
+      prev.map((p) => (p.slug === slug ? { ...p, votes: count } : p))
+    );
+
+    setHeart(wantVoted);
     setProjects((prev) =>
       prev.map((p) =>
         p.slug === slug
@@ -162,52 +161,36 @@ export default function useCapstoneProjects() {
       )
     );
 
+    let errorMessage;
     try {
       const res = await fetch(`${API_BASE}/api/capstones/vote`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           slug,
-          clientId: clientIdRef.current,
           action: wantVoted ? 'add' : 'remove',
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        // Roll back optimistic update
-        setVoted(() => {
-          writeVotedSet(prevVoted);
-          return prevVoted;
-        });
-        // Refetch authoritative count
-        const fresh = await fetchList({ fresh: true });
-        if (fresh && Array.isArray(fresh.projects)) setProjects(fresh.projects);
-        showToast(
-          'error',
-          data.error ||
-            translate({
-              id: 'capstoneShowcase.network.error',
-              message: 'Network error, please try again later',
-            })
-        );
-      } else if (typeof data.votes === 'number') {
-        // Reconcile to authoritative count
-        setProjects((prev) =>
-          prev.map((p) => (p.slug === slug ? { ...p, votes: data.votes } : p))
-        );
+      if (!res.ok || typeof data.votes !== 'number' || typeof data.voted !== 'boolean') {
+        errorMessage = data.error;
+        throw new Error('Vote was not confirmed');
       }
+      setHeart(data.voted);
+      setCount(data.votes);
     } catch {
-      setVoted(() => {
-        writeVotedSet(prevVoted);
-        return prevVoted;
-      });
+      setHeart(previous);
+      setCount(previousCount);
       showToast(
         'error',
-        translate({
+        errorMessage || translate({
           id: 'capstoneShowcase.network.error',
           message: 'Network error, please try again later',
         })
       );
+      const fresh = await fetchList({ fresh: true });
+      const project = fresh?.projects?.find((p) => p.slug === slug);
+      if (project) setCount(project.votes);
     } finally {
       setBusy(slug, false);
     }

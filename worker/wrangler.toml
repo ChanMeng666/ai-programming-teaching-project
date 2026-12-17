@@ -16,6 +16,19 @@ custom_domain = true
 [ai]
 binding = "AI"
 
+# Globally serialized per-source reservations for public API rate limits.
+[[durable_objects.bindings]]
+name = "RATE_LIMITER"
+class_name = "RateLimiter"
+
+[[durable_objects.bindings]]
+name = "CAPSTONE_VOTE_STATE"
+class_name = "CapstoneVoteState"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RateLimiter", "CapstoneVoteState"]
+
 # KV namespace for session storage
 [[kv_namespaces]]
 binding = "CHAT_SESSIONS"
@@ -33,7 +46,7 @@ binding = "MESSAGE_BOARD"
 id = "4b5e9ccd69394e74b92ea90ba05618ec"
 preview_id = "53ab78ac60834482a3f5eca82389bd28"
 
-# KV namespace for capstone showcase votes (counters + voter dedup + IP rate limit)
+# Read-only legacy capstone totals. Keep this binding for unpublished projects too.
 [[kv_namespaces]]
 binding = "CAPSTONE_VOTES"
 id = "e99e0367303240209038a2a16b2f1415"

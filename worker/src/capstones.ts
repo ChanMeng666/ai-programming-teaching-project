@@ -1,13 +1,12 @@
 import type { Env } from './types';
 import { notionFetch, type NotionRichText, richText, readRichText, readTitle } from './notion';
 import { jsonResponse, clientIp } from './http';
-import { cacheKey, cachePut, readCounter, writeCounter } from './cache';
+import { cacheKey, cachePut } from './cache';
+import { isSlug } from './capstone-vote-state';
+import { cachedNotionList } from './notion-cache';
 
 const LIST_CACHE_TTL = 60; // 1 minute — newly published rows surface within ~60s
 const RESPONSE_CACHE_TTL = 20; // full /api/capstones payload, incl. vote counts
-const VOTE_TTL = 60 * 60 * 24 * 90; // 90 days — covers full Demo Day window + buffer
-const RATE_LIMIT_MAX = 30;
-const RATE_LIMIT_WINDOW = 3600;
 const COHORT = 'TECHNEST 2026';
 
 const TRACKS = ['Campus Life', 'Personal Growth', 'Creative Tools'] as const;
@@ -16,8 +15,8 @@ type Track = (typeof TRACKS)[number];
 /** See src/cache.ts for why these live in the edge cache rather than KV. */
 function cacheKeys(request: Request): { list: Request; response: Request } {
   return {
-    list: cacheKey(request, 'capstones/notion-list'),
-    response: cacheKey(request, 'capstones/list-response'),
+    list: cacheKey(request, 'capstones/v2/notion-list'),
+    response: cacheKey(request, 'capstones/v2/list-response'),
   };
 }
 
@@ -108,85 +107,65 @@ function mapPageToProject(page: NotionCapstonePage): CapstoneProject {
   };
 }
 
-/**
- * SHA-256 hex digest of the input string (uses Web Crypto, available in Workers).
- */
-async function sha256Hex(input: string): Promise<string> {
-  const data = new TextEncoder().encode(input);
-  const buf = await crypto.subtle.digest('SHA-256', data);
-  return Array.from(new Uint8Array(buf))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+function voteState(env: Env): DurableObjectStub {
+  const id = env.CAPSTONE_VOTE_STATE.idFromName(COHORT);
+  return env.CAPSTONE_VOTE_STATE.get(id);
 }
 
-async function voterHash(
-  ip: string,
-  ua: string,
-  clientId: string
-): Promise<string> {
-  return sha256Hex(`${ip}|${ua}|${clientId}`);
-}
-
-/**
- * Published projects for the current cohort, served from the edge cache when
- * possible and refetched from Notion on a miss. Shared by the list endpoint and
- * the vote endpoint's slug validation, so neither path ever writes to KV.
- * Returns null when Notion is unreachable.
- */
-async function getPublishedProjects(
-  request: Request,
+async function getVoteCounts(
   env: Env,
-  ctx: ExecutionContext | null
-): Promise<CapstoneProject[] | null> {
-  const listKey = cacheKeys(request).list;
-
-  const cached = await caches.default.match(listKey);
-  if (cached) {
-    try {
-      return (await cached.json()) as CapstoneProject[];
-    } catch {
-      // Corrupt entry — fall through and refetch.
-    }
-  }
-
-  const res = await notionFetch(
-    env,
-    `/databases/${env.NOTION_CAPSTONE_DATABASE_ID}/query`,
+  slugs: string[]
+): Promise<Record<string, number>> {
+  const response = await voteState(env).fetch(
+    'https://capstone-vote-state.internal/counts',
     {
       method: 'POST',
-      body: JSON.stringify({
-        filter: {
-          and: [
-            { property: 'Status', select: { equals: 'Published' } },
-            { property: 'Cohort', select: { equals: COHORT } },
-          ],
-        },
-        sorts: [{ property: 'SubmittedAt', direction: 'ascending' }],
-        page_size: 100,
-      }),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slugs }),
     }
   );
-
-  if (!res.ok) {
-    const err = await res.text();
-    console.error('Notion capstones query error:', err);
-    return null;
+  if (!response.ok) {
+    throw new Error(`Vote state count read failed: ${response.status}`);
   }
+  const body = (await response.json()) as {
+    counts?: Record<string, number>;
+  };
+  if (!body.counts || slugs.some((s) => !Number.isSafeInteger(body.counts?.[s]))) {
+    throw new Error('Incomplete vote totals');
+  }
+  return body.counts;
+}
 
-  const data = (await res.json()) as { results: NotionCapstonePage[] };
-  const projects = data.results
-    .map(mapPageToProject)
-    .filter((p) => p.slug && p.title);
+// Both the list and vote routes validate against this shared, bounded query.
+const readProjects = cachedNotionList<CapstoneProject[]>('projects', LIST_CACHE_TTL);
 
-  await cachePut(
-    listKey,
-    jsonResponse(projects, 200, {
-      'Cache-Control': `public, max-age=${LIST_CACHE_TTL}`,
-    }),
-    ctx
-  );
+async function getPublishedProjects(request: Request, env: Env, ip: string) {
+  return readProjects(env, ip, cacheKeys(request).list, async () => {
+    const res = await notionFetch(
+      env,
+      `/databases/${env.NOTION_CAPSTONE_DATABASE_ID}/query`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          filter: {
+            and: [
+              { property: 'Status', select: { equals: 'Published' } },
+              { property: 'Cohort', select: { equals: COHORT } },
+            ],
+          },
+          sorts: [{ property: 'SubmittedAt', direction: 'ascending' }],
+          page_size: 100,
+        }),
+      }
+    );
 
-  return projects;
+    if (!res.ok) throw new Error('Notion capstones query failed');
+
+    const data = (await res.json()) as { results: NotionCapstonePage[] };
+    return data.results
+      .map(mapPageToProject)
+      .filter((p) => isSlug(p.slug) && p.title);
+  });
 }
 
 /**
@@ -217,22 +196,22 @@ export async function handleListCapstones(
     const hit = await caches.default.match(responseKey);
     if (hit) return hit;
 
-    const projects = await getPublishedProjects(request, env, ctx);
-    if (!projects) {
-      return jsonResponse({ error: 'Failed to fetch capstones' }, 502);
-    }
+    const ip = clientIp(request);
+    if (!ip) return jsonResponse({ error: 'Unable to verify request source.' }, 403);
+    const list = await getPublishedProjects(request, env, ip);
+    if (list.status !== 200) return jsonResponse({ error: 'Failed to fetch capstones' }, list.status);
+    const projects = list.data;
 
-    // Vote counts are read live here; the response cache above is what keeps
-    // this from running on every poll.
-    const withVotes = await Promise.all(
-      projects.map(async (p) => ({
-        ...p,
-        votes: parseInt(
-          (await env.CAPSTONE_VOTES.get(`cap:count:${p.slug}`)) || '0',
-          10
-        ),
-      }))
+    // Vote counts are read from their serialized owner. The response cache
+    // above keeps routine polls from invoking the Durable Object.
+    const counts = await getVoteCounts(
+      env,
+      projects.map((project) => project.slug)
     );
+    const withVotes = projects.map((project) => ({
+      ...project,
+      votes: counts[project.slug],
+    }));
 
     const response = jsonResponse(
       { projects: withVotes, updatedAt: new Date().toISOString() },
@@ -249,88 +228,63 @@ export async function handleListCapstones(
   }
 }
 
-/**
- * POST /api/capstones/vote
- * Body: { slug: string, clientId: string, action: 'add' | 'remove' }
- * Toggles a single vote per (visitor, project). Idempotent.
- */
+// Old clients can still send clientId. Neither it nor the user agent establishes
+// identity. One anonymous reaction per Cloudflare source and project.
 export async function handleVote(
   request: Request,
   env: Env,
   ctx: ExecutionContext | null = null
 ): Promise<Response> {
   try {
-    const body = (await request.json()) as {
-      slug?: string;
-      clientId?: string;
-      action?: string;
-    };
-
-    const slug = (body.slug || '').trim();
-    const clientId = (body.clientId || '').trim();
-    const action = body.action === 'remove' ? 'remove' : 'add';
-
-    if (!slug || slug.length > 64 || !/^[A-Za-z0-9_-]+$/.test(slug)) {
-      return jsonResponse({ error: 'Invalid slug' }, 400);
-    }
-    if (!clientId || clientId.length > 64) {
-      return jsonResponse({ error: 'Invalid clientId' }, 400);
-    }
-
+    const body = await request.json<{ slug?: string; action?: string }>();
+    const slug = typeof body?.slug === 'string' ? body.slug.trim() : '';
+    const action = body?.action ?? 'add';
+    if (!isSlug(slug)) return jsonResponse({ error: 'Invalid slug' }, 400);
+    if (action !== 'add' && action !== 'remove') return jsonResponse({ error: 'Invalid action' }, 400);
+    const ip = clientIp(request);
+    if (!ip) return jsonResponse({ error: 'Unable to verify request source.' }, 403);
     if (!env.NOTION_CAPSTONE_DATABASE_ID) {
       return jsonResponse({ error: 'Capstone showcase is not configured.' }, 503);
     }
 
-    // Validate slug against the current published list. Served from the edge
-    // cache, falling back to Notion, so cold-start vote attempts still resolve.
-    const list = await getPublishedProjects(request, env, ctx);
-    if (!list) {
-      return jsonResponse({ error: 'Unable to validate project right now.' }, 503);
+    const list = await getPublishedProjects(request, env, ip);
+    if (list.status !== 200) {
+      return jsonResponse({ error: 'Unable to validate project right now.' }, list.status === 429 ? 429 : 503);
     }
-    if (!list.some((p) => p.slug === slug)) {
+    if (!list.data.some((p) => p.slug === slug)) {
       return jsonResponse({ error: 'Unknown project' }, 404);
     }
 
-    const ip = clientIp(request);
-    const ua = request.headers.get('User-Agent') || 'unknown';
-
-    // IP rate limit. Kept in the edge cache, not KV: spending a KV write per
-    // vote attempt is precisely what an abuser would target, and the daily
-    // write quota is the scarcest resource this Worker has.
-    const rateKey = cacheKey(request, `capstones/rate/${await sha256Hex(ip)}`);
-    const rateCount = await readCounter(rateKey);
-    if (rateCount >= RATE_LIMIT_MAX) {
+    // A deterministic namespace-scoped identifier, without storing raw addresses.
+    const source = env.CAPSTONE_VOTE_STATE.idFromName('source:' + ip).toString();
+    const stateResponse = await voteState(env).fetch(
+      'https://capstone-vote-state.internal/vote',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slug,
+          source,
+          action,
+        }),
+      }
+    );
+    if (stateResponse.status === 429) {
       return jsonResponse(
         { error: 'Too many votes from your IP, please try again later.' },
         429
       );
     }
-
-    const hash = await voterHash(ip, ua, clientId);
-    const votedKey = `cap:voted:${hash}:${slug}`;
-    const countKey = `cap:count:${slug}`;
-
-    const alreadyVoted = !!(await env.CAPSTONE_VOTES.get(votedKey));
-    let count = parseInt((await env.CAPSTONE_VOTES.get(countKey)) || '0', 10);
-
-    let changed = false;
-    if (action === 'add' && !alreadyVoted) {
-      count += 1;
-      await env.CAPSTONE_VOTES.put(countKey, String(count));
-      await env.CAPSTONE_VOTES.put(votedKey, '1', { expirationTtl: VOTE_TTL });
-      changed = true;
-    } else if (action === 'remove' && alreadyVoted) {
-      count = Math.max(0, count - 1);
-      await env.CAPSTONE_VOTES.put(countKey, String(count));
-      await env.CAPSTONE_VOTES.delete(votedKey);
-      changed = true;
+    if (!stateResponse.ok) {
+      throw new Error(`Vote state update failed: ${stateResponse.status}`);
     }
+    const result = (await stateResponse.json()) as {
+      votes: number;
+      voted: boolean;
+      changed: boolean;
+    };
 
-    if (changed) {
-      // Only real state changes count against the rate limit — there is nothing
-      // to throttle when a replayed request changes nothing.
-      await writeCounter(rateKey, rateCount + 1, RATE_LIMIT_WINDOW);
-
+    if (result.changed) {
       // Drop the cached list response so the new tally surfaces immediately in
       // this colo instead of after RESPONSE_CACHE_TTL.
       const bust = caches.default.delete(cacheKeys(request).response);
@@ -340,8 +294,8 @@ export async function handleVote(
 
     return jsonResponse({
       slug,
-      votes: count,
-      voted: action === 'add' ? true : false,
+      votes: result.votes,
+      voted: result.voted,
     });
   } catch (error) {
     console.error('Vote error:', error);

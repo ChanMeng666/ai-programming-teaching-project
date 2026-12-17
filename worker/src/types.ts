@@ -1,5 +1,6 @@
 export interface Env {
   AI: Ai;
+  RATE_LIMITER: DurableObjectNamespace;
   CHAT_SESSIONS: KVNamespace;
   VECTORIZE?: VectorizeIndex;
   CORS_ORIGIN: string;
@@ -8,6 +9,8 @@ export interface Env {
   NOTION_CAPSTONE_DATABASE_ID?: string;
   MESSAGE_BOARD: KVNamespace;
   CAPSTONE_VOTES: KVNamespace;
+  CAPSTONE_VOTE_STATE: DurableObjectNamespace;
+  CURSOR_SIGNING_KEY: string;
   SETUP_SECRET?: string;
   SEED_TOKEN?: string;
   CAPSTONE_ADMIN_TOKEN?: string;

@@ -3,9 +3,12 @@ import { processChat } from './chat';
 import { generateEmbedding } from './rag';
 import { handleGetMessages, handlePostMessage, handleSetupDatabase } from './messages';
 import { handleListCapstones, handleVote, handleSetupCapstoneDB, handleCreateCapstone } from './capstones';
-import { cacheKey, readCounter, writeCounter } from './cache';
+import { reserveRateLimit, LIMITS } from './rate-limit';
 import { jsonResponse, clientIp } from './http';
 import docsVersions from '../../versions.json';
+
+export { CapstoneVoteState } from './capstone-vote-state';
+export { RateLimiter } from './rate-limit';
 
 interface SeedRequest {
   documents: Array<{
@@ -26,8 +29,7 @@ interface SeedDeleteRequest {
 // blog. scripts/seed-vectors.ts writes the same names.
 const ALLOWED_NAMESPACES = new Set(['blog', ...docsVersions]);
 
-const CHAT_RATE_LIMIT_MAX = 30;
-const CHAT_RATE_LIMIT_WINDOW = 3600;
+const MAX_CHAT_MESSAGE_LENGTH = 4000;
 
 // Every Pages production build also publishes an immutable <hash>.<project>.pages.dev
 // URL, so preview origins can only be matched by suffix, never by an exact list.
@@ -107,14 +109,20 @@ function addCorsHeaders(response: Response, request: Request, env: Env): Respons
  */
 async function handleChat(
   request: Request,
-  env: Env,
-  ctx: ExecutionContext | null = null
+  env: Env
 ): Promise<Response> {
   try {
     const body = (await request.json()) as ChatRequest;
 
-    if (!body.message || typeof body.message !== 'string') {
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    if (!message) {
       return jsonResponse({ error: 'Message is required' }, 400);
+    }
+    if (message.length > MAX_CHAT_MESSAGE_LENGTH) {
+      return jsonResponse(
+        { error: `Message must not exceed ${MAX_CHAT_MESSAGE_LENGTH} characters.` },
+        400
+      );
     }
 
     // Validate the optional contextNamespace from the client against an allow-list
@@ -124,24 +132,20 @@ async function handleChat(
         : undefined;
 
     const ip = clientIp(request);
-    // Throttling counter lives in the edge cache, not KV — see src/cache.ts.
-    const rateKey = cacheKey(request, `chat/rate/${encodeURIComponent(ip)}`);
-    const currentCount = await readCounter(rateKey);
+    if (!ip) return jsonResponse({ error: 'Unable to verify request source.' }, 403);
 
-    if (currentCount >= CHAT_RATE_LIMIT_MAX) {
+    if (!(await reserveRateLimit(env.RATE_LIMITER, 'chat', ip))) {
       return jsonResponse(
-        { error: `Too many requests. Limit is ${CHAT_RATE_LIMIT_MAX} messages per hour.` },
+        { error: `Too many requests. Limit is ${LIMITS.chat} messages per hour.` },
         429
       );
     }
 
     // Charge the quota before invoking the model: a request that times out or
     // throws still consumed Workers AI, so it must still count against the cap.
-    await writeCounter(rateKey, currentCount + 1, CHAT_RATE_LIMIT_WINDOW);
-
     const { response, sessionId } = await processChat(
       env,
-      body.message.trim(),
+      message,
       body.sessionId,
       contextNamespace
     );
@@ -272,15 +276,15 @@ export default {
 
     // Route handling
     if (pathname === '/api/chat' && request.method === 'POST') {
-      response = await handleChat(request, env, ctx);
+      response = await handleChat(request, env);
     } else if (pathname === '/api/seed' && request.method === 'POST') {
       response = await handleSeed(request, env);
     } else if (pathname === '/api/seed/delete' && request.method === 'POST') {
       response = await handleSeedDelete(request, env);
     } else if (pathname === '/api/messages' && request.method === 'GET') {
-      response = await handleGetMessages(request, env, ctx);
+      response = await handleGetMessages(request, env);
     } else if (pathname === '/api/messages' && request.method === 'POST') {
-      response = await handlePostMessage(request, env, ctx);
+      response = await handlePostMessage(request, env);
     } else if (pathname === '/api/messages/setup' && request.method === 'POST') {
       response = await handleSetupDatabase(request, env);
     } else if (pathname === '/api/capstones' && request.method === 'GET') {

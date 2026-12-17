@@ -5,6 +5,7 @@ import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
 import useScrollReveal from '@site/src/hooks/useScrollReveal';
 import { awardBySlug, issuedOnFor } from '@site/src/data/awards';
 import ProjectCard from './ProjectCard';
+import { orderProjects } from './projectOrder';
 import useCapstoneProjects from './useCapstoneProjects';
 import { TRACKS, useTrackLabels } from './tracks';
 import styles from './styles.module.css';
@@ -63,24 +64,7 @@ export default function CapstoneShowcase() {
     message: 'All',
   });
 
-  // Order by frozen award rank. Award voting closed on FROZEN_AT and the
-  // certificates are permanent, so ordering by the still-climbing live vote
-  // count would eventually show a non-medalist above a medalist and quietly
-  // contradict the credentials. Likes keep counting; they just no longer
-  // reorder anything.
-  //
-  // Any project without an award record (i.e. published after the freeze) falls
-  // below every awarded one, ordered by the original votes-desc / submittedAt-asc
-  // rule so the page still behaves sensibly.
-  const sorted = [...projects].sort((a, b) => {
-    const ra = awardBySlug(a.slug)?.rank ?? Infinity;
-    const rb = awardBySlug(b.slug)?.rank ?? Infinity;
-    if (ra !== rb) return ra - rb;
-    const va = a.votes ?? 0;
-    const vb = b.votes ?? 0;
-    if (vb !== va) return vb - va;
-    return (a.submittedAt || '').localeCompare(b.submittedAt || '');
-  });
+  const sorted = orderProjects(projects, awardBySlug);
 
   // The podium, from the frozen results — not "whoever is on top right now".
   const top3 = sorted.filter((p) => (awardBySlug(p.slug)?.rank ?? Infinity) <= 3);
@@ -132,7 +116,7 @@ export default function CapstoneShowcase() {
               {translate({
                 id: 'capstoneShowcase.heroSubtitle',
                 message:
-                  'Capstone projects from TECHNEST 2026 Weeks 9–12. Awards are final — likes stay open, so keep showing these builders some support.',
+                  'Explore projects from TECHNEST 2026 Weeks 9–12. Anonymous likes may include repeat visitors. They do not affect awards or project order.',
               })}
             </p>
             <p className={styles.awardsNote}>

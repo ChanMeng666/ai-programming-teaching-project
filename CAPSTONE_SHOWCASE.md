@@ -18,7 +18,7 @@ There is **no project data in the repo**. A card is assembled from three places:
 | Piece | Lives in | Notes |
 |---|---|---|
 | Project metadata | **Notion database** (worker secret `NOTION_CAPSTONE_DATABASE_ID`) | Only rows with `Status = Published` **and** `Cohort = TECHNEST 2026` are served |
-| Vote counts | KV namespace `CAPSTONE_VOTES` | `cap:count:<slug>`; one vote per (ip, ua, clientId) |
+| Anonymous likes | `CapstoneVoteState` Durable Object | Immutable KV baseline plus live changes, keyed by cohort and project slug |
 | Images | **This repo**, `static/img/capstone/` | Served by Cloudflare Pages, referenced as absolute `https://programming.chanmeng.org/...` URLs |
 
 Code: `worker/src/capstones.ts` (backend), `src/components/CapstoneShowcase/`
@@ -122,7 +122,7 @@ Response is `{ message: 'Capstone project created' | 'Capstone project updated',
 |---|---|---|
 | `adminToken` | ✅ | From `worker/.dev.vars`. Wrong value → 401. |
 | `title` | ✅ | Card heading. |
-| `slug` | ✅ | `^[A-Za-z0-9_-]+$`, ≤64. **The upsert key** and the vote key. Never change it after votes come in — the count lives at `cap:count:<slug>` and would reset. |
+| `slug` | ✅ | `^[A-Za-z0-9_-]+$`, ≤64. **The upsert key** and the vote key. Keep it stable so the project keeps its history. |
 | `team` | | Student name(s). Shown as "Team: …". |
 | `track` | | Exactly one of `Campus Life`, `Personal Growth`, `Creative Tools` — anything else is a 400. Empty is allowed (no pill, hidden from every track filter). |
 | `pitch` | | 2–4 sentences. Clamped to ~3 lines on the card. |
@@ -135,7 +135,7 @@ Response is `{ message: 'Capstone project created' | 'Capstone project updated',
 | `postMortemURL` | | "Post-mortem" button. Use only for an actual write-up. |
 | `cohort` | | Defaults to `TECHNEST 2026`. **Any other value and the card will not appear** — the list query filters on it. |
 | `status` | | Defaults to `Published`. Set `Hidden` to pull a card without deleting the row. |
-| `submittedAt` | | `YYYY-MM-DD`. Defaults to today. Only used as the tiebreak when votes are equal (earlier = higher). |
+| `submittedAt` | | `YYYY-MM-DD`. Defaults to today. Orders projects without a frozen award, earliest first. |
 
 The `Avatar` and `ProfileURL` Notion properties are created by the endpoint on
 demand (idempotent `PATCH` on every call), so adding a field to the DB does not
@@ -154,7 +154,7 @@ card renders: image, track pill, avatar, buttons, vote count.
 
 - **Ordered by frozen award rank** (`src/data/awards.json`), not by the live vote
   count — see “Awards are frozen” below. Projects with no award record fall below
-  every awarded one, ordered by votes desc then `submittedAt` asc.
+  every awarded one, ordered by `submittedAt` ascending.
 - The **Award Winners** spotlight section only appears once there are **≥3
   awarded projects**. It is typographic, not medals: huge ink rank numerals, with
   a 3px green border on the #1 card (no gold/silver/bronze, no metallic styling).
@@ -164,11 +164,10 @@ card renders: image, track pill, avatar, buttons, vote count.
   voted, the card switches to a green-border ghost state.
 - The page polls `/api/capstones` every 60s, and stops polling after 10 minutes
   idle (a backgrounded tab used to exhaust the Worker's daily KV write quota).
-- A visitor's votes live in `localStorage` (`capstoneShowcase.voted`), the
-  authoritative count in KV. Votes are rate limited to 30/hour per IP.
-- The published list and the vote-bearing response are cached in the **Cloudflare
-  edge cache** (`capstones/notion-list`, 60s; `capstones/list-response`, 20s) —
-  not in KV. A successful vote purges the response key.
+- `capstoneShowcase.voted` in localStorage remembers which hearts to display. The Worker ignores browser IDs and user agents. Each network address has one active reaction per project for 90 days. Shared networks share a reaction, and changing addresses can produce additional likes. Counts do not represent unique people.
+- The Worker imports each `cap:count:<slug>` from `CAPSTONE_VOTES` once. An absent key means zero. Corrupt data aborts the batch. Historical markers cannot prove which likes contributed to that total, so clearing an old heart never subtracts from the baseline. Only new, unexpired reactions can be withdrawn. Marker expiry keeps lifetime likes intact.
+- A transaction updates the reaction, the additional count and the source budget of 30 changes per hour. See `worker/CLAUDE.md` for snapshot verification and release order.
+- Cloudflare caches the published project list for 60 seconds and the complete response for 20 seconds. A changed reaction invalidates the latter in the serving data center.
 
 ## Awards are frozen
 
@@ -228,7 +227,7 @@ QR — before pushing. These go on real people's professional profiles.
 ## Pulling a card down
 
 Set `status: 'Hidden'` and re-post the full record. The row stays in Notion and
-the votes stay in KV, so re-publishing later restores everything.
+the totals stay associated with the slug. Keep both the original KV archive and the Durable Object when republishing.
 
 ## Retiring the showcase
 
@@ -245,9 +244,7 @@ When the cohort is done and the page should go away:
    `src/components/Certificate/index.js` and leave the rest standing.
 2. Delete `worker/src/capstones.ts` and its four routes in `worker/src/index.ts`,
    then `cd worker && npx wrangler deploy`.
-3. Optionally delete the `CAPSTONE_VOTES` KV namespace, the
-   `CAPSTONE_ADMIN_TOKEN` / `NOTION_CAPSTONE_DATABASE_ID` secrets, and the
-   Notion database.
+3. Preserve the historical KV archive, the Durable Object totals and the Notion records. Removing the page does not require deleting student data.
 4. Delete this file.
 
 Archiving instead? Keep the Notion DB (it's the only record of the projects) and

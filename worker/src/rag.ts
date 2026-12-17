@@ -34,7 +34,9 @@ export async function generateEmbedding(
   const response = await env.AI.run('@cf/baai/bge-base-en-v1.5', {
     text: [text],
   });
-  return response.data[0];
+  const vector = 'data' in response && response.data?.[0];
+  if (!vector) throw new Error('Embedding model returned no vector');
+  return vector;
 }
 
 /**

@@ -7,12 +7,17 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "seed": "npx tsx scripts/seed-vectors.ts",
-    "tail": "wrangler tail"
+    "tail": "wrangler tail",
+    "test": "node --test tests/*.test.mjs",
+    "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20241127.0",
+    "@types/node": "24.19.5",
+    "esbuild": "0.27.3",
+    "miniflare": "4.20260317.1",
+    "tsx": "^4.19.2",
     "typescript": "^5.7.2",
-    "wrangler": "^4.0.0",
-    "tsx": "^4.19.2"
+    "wrangler": "^4.0.0"
   }
 }

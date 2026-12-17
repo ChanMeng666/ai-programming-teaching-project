@@ -1,17 +1,16 @@
 import type { Env } from './types';
 import { notionFetch, type NotionRichText } from './notion';
 import { jsonResponse, clientIp } from './http';
-import {
-  cacheKey,
-  cacheGetJson,
-  cacheJson,
-  readCounter,
-  writeCounter,
-} from './cache';
+import { cacheKey } from './cache';
+import { cursorSigner } from './message-cursor';
+import { cachedNotionList } from './notion-cache';
+import { LIMITS, reserveRateLimit } from './rate-limit';
 
-const CACHE_TTL = 300; // 5 minutes
-const RATE_LIMIT_MAX = 5;
-const RATE_LIMIT_WINDOW = 3600; // 1 hour
+const readPage = cachedNotionList<{
+  messages: MessageResponse[];
+  hasMore: boolean;
+  nextCursor: string | null;
+}>('list', 300);
 
 const CATEGORIES = ['心得体会', '经验分享', '教程讨论', '其他'] as const;
 
@@ -117,79 +116,47 @@ export async function handleSetupDatabase(
   }
 }
 
-/**
- * GET /api/messages
- * Returns approved messages, cached at the edge for CACHE_TTL.
- */
-export async function handleGetMessages(
-  request: Request,
-  env: Env,
-  ctx: ExecutionContext | null = null
-): Promise<Response> {
+export async function handleGetMessages(request: Request, env: Env): Promise<Response> {
   try {
-    const url = new URL(request.url);
-    const cursor = url.searchParams.get('cursor') || undefined;
-    const pageSize = Math.min(
-      Math.max(parseInt(url.searchParams.get('pageSize') || '20', 10) || 20, 1),
-      50
-    );
+    const ip = clientIp(request);
+    if (!ip) return jsonResponse({ error: 'Unable to verify request source.' }, 403);
+    const params = new URL(request.url).searchParams;
+    const token = params.get('cursor');
+    const size = Math.min(Math.max(parseInt(params.get('pageSize') || '20', 10) || 20, 1), 50);
+    const signer = await cursorSigner(env, size);
+    const cursor = token ? await signer.read(token) : null;
+    if (token && !cursor) return jsonResponse({ error: 'Invalid cursor' }, 400);
 
-    // Cached at the edge rather than in KV — see src/cache.ts. This page does
-    // not poll, but a KV write per cache refill is the same pattern that
-    // exhausted the daily write quota on the capstone endpoint.
-    const key = cacheKey(
-      request,
-      `messages/${pageSize}/${encodeURIComponent(cursor || 'first')}`
-    );
-
-    const cached = await cacheGetJson<unknown>(key);
-    if (cached) {
-      return jsonResponse(cached);
+    const key = cacheKey(request, `messages/v2/${signer.cacheScope}/${token || 'first'}`);
+    const page = await readPage(env, ip, key, async () => {
+      const res = await notionFetch(env, `/databases/${env.NOTION_DATABASE_ID}/query`, {
+        method: 'POST',
+        body: JSON.stringify({
+          filter: { property: 'Status', select: { equals: '已通过' } },
+          sorts: [{ property: 'SubmittedAt', direction: 'descending' }],
+          page_size: size,
+          start_cursor: cursor ?? undefined,
+        }),
+      });
+      if (!res.ok) throw new Error('Notion query failed');
+      const data = (await res.json()) as {
+        results: NotionPage[];
+        has_more: boolean;
+        next_cursor: string | null;
+      };
+      return {
+        messages: data.results.map(mapPageToMessage),
+        hasMore: data.has_more,
+        nextCursor: data.next_cursor ? await signer.issue(data.next_cursor) : null,
+      };
+    });
+    if (page.status === 429) {
+      return jsonResponse({ error: `Too many requests. Limit is ${LIMITS.list} uncached pages per hour.` }, 429);
     }
-
-    // Query Notion for approved messages
-    const body: Record<string, unknown> = {
-      filter: {
-        property: 'Status',
-        select: { equals: '已通过' },
-      },
-      sorts: [{ property: 'SubmittedAt', direction: 'descending' }],
-      page_size: pageSize,
-    };
-    if (cursor) {
-      body.start_cursor = cursor;
-    }
-
-    const res = await notionFetch(
-      env,
-      `/databases/${env.NOTION_DATABASE_ID}/query`,
-      { method: 'POST', body: JSON.stringify(body) }
-    );
-
-    if (!res.ok) {
-      const err = await res.text();
-      console.error('Notion query error:', err);
-      return jsonResponse({ error: 'Failed to fetch messages' }, 502);
-    }
-
-    const data = (await res.json()) as {
-      results: NotionPage[];
-      has_more: boolean;
-      next_cursor: string | null;
-    };
-
-    const result = {
-      messages: data.results.map(mapPageToMessage),
-      hasMore: data.has_more,
-      nextCursor: data.next_cursor,
-    };
-
-    await cacheJson(key, result, CACHE_TTL, ctx);
-
-    return jsonResponse(result);
-  } catch (error) {
-    console.error('GetMessages error:', error);
-    return jsonResponse({ error: 'Internal server error' }, 500);
+    if (page.status === 502) return jsonResponse({ error: 'Failed to fetch messages' }, 502);
+    return jsonResponse(page.data);
+  } catch {
+    return jsonResponse({ error: 'Message board temporarily unavailable' }, 503);
   }
 }
 
@@ -199,8 +166,7 @@ export async function handleGetMessages(
  */
 export async function handlePostMessage(
   request: Request,
-  env: Env,
-  ctx: ExecutionContext | null = null
+  env: Env
 ): Promise<Response> {
   try {
     const body = (await request.json()) as {
@@ -232,11 +198,8 @@ export async function handlePostMessage(
 
     // Rate limiting by IP
     const ip = clientIp(request);
-    // Throttling counter lives in the edge cache, not KV — see src/cache.ts.
-    const rateKey = cacheKey(request, `messages/rate/${encodeURIComponent(ip)}`);
-    const currentCount = await readCounter(rateKey);
-
-    if (currentCount >= RATE_LIMIT_MAX) {
+    if (!ip) return jsonResponse({ error: 'Unable to verify request source.' }, 403);
+    if (!(await reserveRateLimit(env.RATE_LIMITER, 'submit', ip))) {
       return jsonResponse(
         { error: '提交过于频繁，请稍后再试（每小时最多5条）' },
         429
@@ -273,12 +236,8 @@ export async function handlePostMessage(
     });
 
     if (!res.ok) {
-      const err = await res.text();
-      console.error('Notion create error:', err);
       return jsonResponse({ error: 'Failed to submit message' }, 502);
     }
-
-    await writeCounter(rateKey, currentCount + 1, RATE_LIMIT_WINDOW);
 
     return jsonResponse({
       message: '留言已提交，等待审核后将会显示',

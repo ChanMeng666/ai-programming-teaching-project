@@ -7,9 +7,9 @@ A course site with a small API behind it. The two halves deploy separately:
 | Docusaurus site | repo root | `git push origin main` → Cloudflare Pages rebuilds `programming.chanmeng.org` |
 | Worker `ai-chat-worker` | `worker/` | `cd worker && npx wrangler deploy` — manual. See `worker/CLAUDE.md` |
 
-There is no CI and no test framework. A push to `main` is a production deploy of the site, and ships nothing in `worker/`.
+The Worker has offline regression tests and a type check in `.github/workflows/worker-tests.yml`. Pushing to `main` deploys only the site. For API changes, follow the deployment order in `worker/CLAUDE.md`.
 
-The site build runs on Cloudflare (Pages project `ai-programming-teaching-project`, Git integration through the "Cloudflare Workers and Pages" GitHub App, build `npm run build` → `build/`). There are no GitHub Actions in this repo. A push builds only if GitHub's webhook reaches Cloudflare: on 2026-11-09 a push landed during a GitHub "Webhooks and Actions" incident and nothing deployed. If a pushed commit gets no "Cloudflare Pages" check on GitHub, check githubstatus.com, then retry from the Pages dashboard (or `POST /accounts/<id>/pages/projects/ai-programming-teaching-project/deployments` with form field `branch=main`), which builds `main` from GitHub. `wrangler pages deploy build` works too, but only from a clean tree at the pushed commit.
+The site build runs on Cloudflare (Pages project `ai-programming-teaching-project`, Git integration through the "Cloudflare Workers and Pages" GitHub App, build `npm run build` → `build/`). A push builds only if GitHub's webhook reaches Cloudflare: on 2026-11-09 a push landed during a GitHub "Webhooks and Actions" incident and nothing deployed. If a pushed commit gets no "Cloudflare Pages" check on GitHub, check githubstatus.com, then retry from the Pages dashboard (or `POST /accounts/<id>/pages/projects/ai-programming-teaching-project/deployments` with form field `branch=main`), which builds `main` from GitHub. `wrangler pages deploy build` works too, but only from a clean tree at the pushed commit.
 
 Only what the code cannot tell you is written here. Routes, bindings, scripts, components and tokens are in the files that define them.
 

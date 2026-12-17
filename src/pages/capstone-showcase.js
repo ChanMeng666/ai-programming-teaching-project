@@ -15,7 +15,7 @@ export default function CapstoneShowcasePage() {
       description={translate({
         id: 'capstoneShowcase.pageDescription',
         message:
-          'Live showcase of TECHNEST 2026 capstone projects. Vote for your favorites — top 3 highlighted, refreshed every minute.',
+          'Explore TECHNEST 2026 capstone projects and award winners. Anonymous likes do not affect awards or project order.',
       })}
     >
       <BrowserOnly fallback={<div className={styles.pageWrapper} />}>
