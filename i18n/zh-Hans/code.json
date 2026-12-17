@@ -791,13 +791,13 @@
     "message": "TECHNEST 2026 毕业设计展示"
   },
   "capstoneShowcase.pageDescription": {
-    "message": "TECHNEST 2026 第 9–12 周毕业设计成果展示：浏览全部学员项目和获奖作品，奖项已揭晓，点赞通道仍然开放，欢迎继续为这些开发者加油；页面每分钟自动刷新。"
+    "message": "TECHNEST 2026 第 9–12 周毕业设计成果展示：奖项已经确定；匿名点赞数不代表唯一人数，也不会影响奖项或项目排序。"
   },
   "capstoneShowcase.heroTitle": {
     "message": "TECHNEST 2026 毕业设计展示"
   },
   "capstoneShowcase.heroSubtitle": {
-    "message": "TECHNEST 2026 第 9–12 周毕业设计成果。奖项已揭晓，点赞通道仍然开放，欢迎继续为这些开发者加油。"
+    "message": "TECHNEST 2026 第 9–12 周毕业设计成果。奖项已经确定；匿名点赞数不代表唯一人数，也不会影响奖项或项目排序，欢迎继续为这些开发者加油。"
   },
   "capstoneShowcase.awardsClosed": {
     "message": "评奖投票已于 {date} 截止。每位学员都获得了证书 —"
@@ -848,10 +848,10 @@
     "message": "播放 demo 视频"
   },
   "capstoneShowcase.voteButton.aria.like": {
-    "message": "为该项目点赞"
+    "message": "添加匿名点赞"
   },
   "capstoneShowcase.voteButton.aria.unlike": {
-    "message": "取消点赞"
+    "message": "取消你的匿名点赞"
   },
   "capstoneShowcase.loading": {
     "message": "加载项目中…"

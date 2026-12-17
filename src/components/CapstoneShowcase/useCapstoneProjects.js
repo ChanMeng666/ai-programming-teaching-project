@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { translate } from '@docusaurus/Translate';
 import { API_BASE } from '@site/src/config/api';
-import { getOrCreateClientId, readVotedSet, writeVotedSet } from './voteStorage';
+import { readVotedSet, writeVotedSet } from './voteStorage';
 
 const POLL_INTERVAL_MS = 60_000;
 // A tab left open on this page used to poll forever, including while hidden.
@@ -22,7 +22,6 @@ export default function useCapstoneProjects() {
   const [busySlugs, setBusySlugs] = useState(() => new Set());
   const [toast, setToast] = useState(null);
   const [updatedAt, setUpdatedAt] = useState(null);
-  const clientIdRef = useRef('');
   const abortRef = useRef(null);
   const lastActivityRef = useRef(Date.now());
   // Set by the polling effect so an interaction can restart a poll that the
@@ -34,11 +33,6 @@ export default function useCapstoneProjects() {
   const markActive = useCallback(() => {
     lastActivityRef.current = Date.now();
     if (resumePollRef.current) resumePollRef.current();
-  }, []);
-
-  // Bootstrap clientId once on mount
-  useEffect(() => {
-    clientIdRef.current = getOrCreateClientId();
   }, []);
 
   // The endpoint now sends Cache-Control: max-age=20, which is what we want for
@@ -141,7 +135,6 @@ export default function useCapstoneProjects() {
   };
 
   const handleToggleVote = async (slug, wantVoted) => {
-    if (!clientIdRef.current) return;
     markActive();
     setBusy(slug, true);
 
@@ -168,7 +161,6 @@ export default function useCapstoneProjects() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           slug,
-          clientId: clientIdRef.current,
           action: wantVoted ? 'add' : 'remove',
         }),
       });

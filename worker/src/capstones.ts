@@ -1,6 +1,6 @@
 import type { Env } from './types';
 import { notionFetch, type NotionRichText, richText, readRichText, readTitle } from './notion';
-import { jsonResponse, clientIp } from './http';
+import { jsonResponse } from './http';
 import { cacheKey, cachePut, readCounter, writeCounter } from './cache';
 
 const LIST_CACHE_TTL = 60; // 1 minute — newly published rows surface within ~60s
@@ -119,12 +119,8 @@ async function sha256Hex(input: string): Promise<string> {
     .join('');
 }
 
-async function voterHash(
-  ip: string,
-  ua: string,
-  clientId: string
-): Promise<string> {
-  return sha256Hex(`${ip}|${ua}|${clientId}`);
+async function voterHash(ip: string): Promise<string> {
+  return sha256Hex(ip);
 }
 
 /**
@@ -251,8 +247,11 @@ export async function handleListCapstones(
 
 /**
  * POST /api/capstones/vote
- * Body: { slug: string, clientId: string, action: 'add' | 'remove' }
- * Toggles a single vote per (visitor, project). Idempotent.
+ * Body: { slug: string, action: 'add' | 'remove' }
+ * Toggles one anonymous reaction per Cloudflare-reported source address and
+ * project. This is an abuse boundary, not a claim that the count is unique
+ * people: shared or changing addresses make anonymous person-level identity
+ * impossible. Repeated requests from the same source remain idempotent.
  */
 export async function handleVote(
   request: Request,
@@ -262,19 +261,21 @@ export async function handleVote(
   try {
     const body = (await request.json()) as {
       slug?: string;
-      clientId?: string;
       action?: string;
     };
 
     const slug = (body.slug || '').trim();
-    const clientId = (body.clientId || '').trim();
     const action = body.action === 'remove' ? 'remove' : 'add';
 
     if (!slug || slug.length > 64 || !/^[A-Za-z0-9_-]+$/.test(slug)) {
       return jsonResponse({ error: 'Invalid slug' }, 400);
     }
-    if (!clientId || clientId.length > 64) {
-      return jsonResponse({ error: 'Invalid clientId' }, 400);
+    // This Worker is reachable only through its Cloudflare custom domain (see
+    // wrangler.toml). Cloudflare supplies this header from the connection and
+    // does not let request JSON or User-Agent choose the deduplication identity.
+    const ip = request.headers.get('CF-Connecting-IP')?.trim();
+    if (!ip) {
+      return jsonResponse({ error: 'Unable to verify request source.' }, 403);
     }
 
     if (!env.NOTION_CAPSTONE_DATABASE_ID) {
@@ -291,23 +292,20 @@ export async function handleVote(
       return jsonResponse({ error: 'Unknown project' }, 404);
     }
 
-    const ip = clientIp(request);
-    const ua = request.headers.get('User-Agent') || 'unknown';
-
     // IP rate limit. Kept in the edge cache, not KV: spending a KV write per
-    // vote attempt is precisely what an abuser would target, and the daily
+    // reaction attempt is precisely what an abuser would target, and the daily
     // write quota is the scarcest resource this Worker has.
     const rateKey = cacheKey(request, `capstones/rate/${await sha256Hex(ip)}`);
     const rateCount = await readCounter(rateKey);
     if (rateCount >= RATE_LIMIT_MAX) {
       return jsonResponse(
-        { error: 'Too many votes from your IP, please try again later.' },
+        { error: 'Too many reactions from your IP, please try again later.' },
         429
       );
     }
 
-    const hash = await voterHash(ip, ua, clientId);
-    const votedKey = `cap:voted:${hash}:${slug}`;
+    const hash = await voterHash(ip);
+    const votedKey = `cap:voted:v2:${hash}:${slug}`;
     const countKey = `cap:count:${slug}`;
 
     const alreadyVoted = !!(await env.CAPSTONE_VOTES.get(votedKey));

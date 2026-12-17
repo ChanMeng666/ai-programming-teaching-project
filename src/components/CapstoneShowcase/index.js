@@ -64,21 +64,13 @@ export default function CapstoneShowcase() {
   });
 
   // Order by frozen award rank. Award voting closed on FROZEN_AT and the
-  // certificates are permanent, so ordering by the still-climbing live vote
-  // count would eventually show a non-medalist above a medalist and quietly
-  // contradict the credentials. Likes keep counting; they just no longer
-  // reorder anything.
-  //
-  // Any project without an award record (i.e. published after the freeze) falls
-  // below every awarded one, ordered by the original votes-desc / submittedAt-asc
-  // rule so the page still behaves sensibly.
+  // certificates are permanent, so anonymous reaction counts must not affect
+  // placement. Any project without an award record falls below every awarded
+  // one and uses its stable submission date instead.
   const sorted = [...projects].sort((a, b) => {
     const ra = awardBySlug(a.slug)?.rank ?? Infinity;
     const rb = awardBySlug(b.slug)?.rank ?? Infinity;
     if (ra !== rb) return ra - rb;
-    const va = a.votes ?? 0;
-    const vb = b.votes ?? 0;
-    if (vb !== va) return vb - va;
     return (a.submittedAt || '').localeCompare(b.submittedAt || '');
   });
 
@@ -132,7 +124,7 @@ export default function CapstoneShowcase() {
               {translate({
                 id: 'capstoneShowcase.heroSubtitle',
                 message:
-                  'Capstone projects from TECHNEST 2026 Weeks 9–12. Awards are final — likes stay open, so keep showing these builders some support.',
+                  'Capstone projects from TECHNEST 2026 Weeks 9–12. Awards are final. Anonymous reaction counts are non-unique and do not affect awards or project order, so keep showing these builders some support.',
               })}
             </p>
             <p className={styles.awardsNote}>

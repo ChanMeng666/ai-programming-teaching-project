@@ -1,6 +1,5 @@
-// A visitor's identity and votes, kept in localStorage. The authoritative count
-// lives in the Worker; this only remembers which hearts to fill in.
-const CLIENT_ID_KEY = 'capstoneShowcase.clientId';
+// Presentation state only: the Worker owns reaction deduplication and the
+// authoritative count; localStorage just remembers which hearts to fill in.
 const VOTED_KEY = 'capstoneShowcase.voted';
 
 function safeLocalStorage() {
@@ -10,24 +9,6 @@ function safeLocalStorage() {
   } catch {
     return null;
   }
-}
-
-export function getOrCreateClientId() {
-  const ls = safeLocalStorage();
-  if (!ls) return '';
-  let id = ls.getItem(CLIENT_ID_KEY);
-  if (!id) {
-    id =
-      typeof crypto !== 'undefined' && crypto.randomUUID
-        ? crypto.randomUUID()
-        : `c-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    try {
-      ls.setItem(CLIENT_ID_KEY, id);
-    } catch {
-      /* ignore quota */
-    }
-  }
-  return id;
 }
 
 export function readVotedSet() {

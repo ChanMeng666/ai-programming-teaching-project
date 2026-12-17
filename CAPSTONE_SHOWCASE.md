@@ -18,7 +18,7 @@ There is **no project data in the repo**. A card is assembled from three places:
 | Piece | Lives in | Notes |
 |---|---|---|
 | Project metadata | **Notion database** (worker secret `NOTION_CAPSTONE_DATABASE_ID`) | Only rows with `Status = Published` **and** `Cohort = TECHNEST 2026` are served |
-| Vote counts | KV namespace `CAPSTONE_VOTES` | `cap:count:<slug>`; one vote per (ip, ua, clientId) |
+| Anonymous reaction counts | KV namespace `CAPSTONE_VOTES` | `cap:count:<slug>`; at most one active reaction per Cloudflare-reported source address and project |
 | Images | **This repo**, `static/img/capstone/` | Served by Cloudflare Pages, referenced as absolute `https://programming.chanmeng.org/...` URLs |
 
 Code: `worker/src/capstones.ts` (backend), `src/components/CapstoneShowcase/`
@@ -135,7 +135,7 @@ Response is `{ message: 'Capstone project created' | 'Capstone project updated',
 | `postMortemURL` | | "Post-mortem" button. Use only for an actual write-up. |
 | `cohort` | | Defaults to `TECHNEST 2026`. **Any other value and the card will not appear** — the list query filters on it. |
 | `status` | | Defaults to `Published`. Set `Hidden` to pull a card without deleting the row. |
-| `submittedAt` | | `YYYY-MM-DD`. Defaults to today. Only used as the tiebreak when votes are equal (earlier = higher). |
+| `submittedAt` | | `YYYY-MM-DD`. Defaults to today. Orders projects published after the frozen awards (earlier = higher). |
 
 The `Avatar` and `ProfileURL` Notion properties are created by the endpoint on
 demand (idempotent `PATCH` on every call), so adding a field to the DB does not
@@ -148,24 +148,29 @@ node -e "fetch('https://programming-api.chanmeng.org/api/capstones').then(r=>r.j
 ```
 
 Then load https://programming.chanmeng.org/capstone-showcase and confirm the
-card renders: image, track pill, avatar, buttons, vote count.
+card renders: image, track pill, avatar, buttons, reaction count.
 
 ## How the page behaves
 
 - **Ordered by frozen award rank** (`src/data/awards.json`), not by the live vote
   count — see “Awards are frozen” below. Projects with no award record fall below
-  every awarded one, ordered by votes desc then `submittedAt` asc.
+  every awarded one, ordered by `submittedAt` asc. Reaction counts never affect
+  project order.
 - The **Award Winners** spotlight section only appears once there are **≥3
   awarded projects**. It is typographic, not medals: huge ink rank numerals, with
   a 3px green border on the #1 card (no gold/silver/bronze, no metallic styling).
   Below that, everything renders in the plain grid, where each awarded card gets
   a laurel + tier chip and a **Certificate** link.
-- The vote control is a coral pill with the count in a white dot; once you've
-  voted, the card switches to a green-border ghost state.
+- The anonymous reaction control is a coral pill with the count in a white dot;
+  once you've reacted, the card switches to a green-border ghost state. The
+  count is not a unique-person metric: shared and changing source addresses are
+  inherent limitations of an unauthenticated reaction.
 - The page polls `/api/capstones` every 60s, and stops polling after 10 minutes
   idle (a backgrounded tab used to exhaust the Worker's daily KV write quota).
-- A visitor's votes live in `localStorage` (`capstoneShowcase.voted`), the
-  authoritative count in KV. Votes are rate limited to 30/hour per IP.
+- A visitor's reaction selections live in `localStorage`
+  (`capstoneShowcase.voted`) as presentation state only. The Worker deduplicates
+  against Cloudflare's source-address header and keeps the authoritative count
+  in KV. Reactions are rate limited to 30/hour per source address.
 - The published list and the vote-bearing response are cached in the **Cloudflare
   edge cache** (`capstones/notion-list`, 60s; `capstones/list-response`, 20s) —
   not in KV. A successful vote purges the response key.
@@ -178,8 +183,9 @@ Award voting closed **2026-08-06**. The results live in
 
 Why frozen: each award has a permanent public credential page that students link
 from LinkedIn. If rank were still derived from the live count, someone's “First
-Place” page could silently demote itself weeks later. **Likes stay open and keep
-counting; they simply no longer reorder anything or affect any award.**
+Place” page could silently demote itself weeks later. **Anonymous reactions stay
+open and keep counting; they are non-unique and never reorder anything or affect
+any award.**
 
 Do not edit `rank`, `tier`, `votes` or `certId` after issue.
 

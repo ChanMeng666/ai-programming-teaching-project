@@ -66,11 +66,11 @@ function VoteButton({ slug, votes, voted, onToggle, busy }) {
         voted
           ? translate({
               id: 'capstoneShowcase.voteButton.aria.unlike',
-              message: 'Remove vote',
+              message: 'Remove your anonymous reaction',
             })
           : translate({
               id: 'capstoneShowcase.voteButton.aria.like',
-              message: 'Vote for this project',
+              message: 'Add an anonymous reaction',
             })
       }
     >
